@@ -38,7 +38,7 @@ namespace BH.Engine.MachineLearning
         [Description("Fits a principal component analysis to a FeatureTable: finds the directions along which the samples vary most, strongest first, and keeps the ones that matter.\n" +
                      "With a handful of features its main use is to remove the correlation between them and drop the directions the samples do not vary in at all, before clustering or another method. " +
                      "Scale the features first with a FeatureScaling, or the features with the largest units will dominate the components. " +
-                     "Directions with essentially no variance are never kept, whatever is asked for.")]
+                     "Directions with essentially no variance are never kept, whatever is asked for, and samples that do not vary at all are refused.")]
         [Input("featureTable", "The samples to analyse, at least two.")]
         [Input("varianceThreshold", "Keep the fewest strongest components that together carry at least this share of the total variance, between 0 and 1. 0.99 keeps nearly everything while dropping noise; 1 keeps every component that is not degenerate. Ignored when componentCount is set.")]
         [Input("componentCount", "Keep exactly this many components instead of using the threshold, so the output has the same size every time. Zero to use the threshold. Fewer come back if the samples do not vary in that many directions.")]
@@ -77,13 +77,22 @@ namespace BH.Engine.MachineLearning
 
             double[,] x = featureTable.ToMatrix();
 
+            // Each feature is centred on its first sample before its mean is taken. A constant feature then gives deviations of
+            // exactly zero, where the plain mean of, say, repeated 0.1s does not round back to 0.1 and leaves a variance of rounding noise.
+            // It is also more accurate for features far from zero, such as site coordinates.
+            double[,] deviation = new double[n, d];
             double[] mean = new double[d];
             for (int j = 0; j < d; j++)
             {
+                double shift = x[0, j];
                 double sum = 0.0;
                 for (int i = 0; i < n; i++)
-                    sum += x[i, j];
-                mean[j] = sum / n;
+                    sum += x[i, j] - shift;
+
+                double offset = sum / n;
+                mean[j] = shift + offset;
+                for (int i = 0; i < n; i++)
+                    deviation[i, j] = (x[i, j] - shift) - offset;
             }
 
             // Sample covariance with denominator n - 1, as numpy and scikit-learn use.
@@ -94,7 +103,7 @@ namespace BH.Engine.MachineLearning
                 {
                     double sum = 0.0;
                     for (int i = 0; i < n; i++)
-                        sum += (x[i, j] - mean[j]) * (x[i, k] - mean[k]);
+                        sum += deviation[i, j] * deviation[i, k];
 
                     covariance[j, k] = sum / (n - 1);
                     covariance[k, j] = covariance[j, k];
@@ -115,6 +124,18 @@ namespace BH.Engine.MachineLearning
                 }
             }
 
+            // A feature is constant when its spread is negligible next to its own size. Unlike FeatureScaling there is no floor of one,
+            // so data at any scale is judged alike; a feature that is exactly constant has a spread of exactly zero after the centring above.
+            bool varies = false;
+            for (int j = 0; j < d && !varies; j++)
+                varies = Math.Sqrt(covariance[j, j]) > ConstantFeatureTolerance * Math.Abs(mean[j]);
+
+            if (!varies)
+            {
+                Engine.Base.Compute.RecordError("The samples do not vary: every feature is constant, so there are no components to find.");
+                return null;
+            }
+
             (double[] eigenvalues, double[,] eigenvectors) = SymmetricEigen(covariance);
 
             // Rounding can push a genuinely zero eigenvalue slightly negative.
@@ -128,7 +149,10 @@ namespace BH.Engine.MachineLearning
             {
                 // A fixed count still never keeps a direction the samples do not vary in: its scores are all zero, and whitening would divide by zero.
                 if (componentCount > keep)
-                    Engine.Base.Compute.RecordWarning($"{componentCount} components were asked for, but the samples only vary in {keep} direction{(keep == 1 ? "" : "s")}, so {keep} {(keep == 1 ? "is" : "are")} kept.");
+                {
+                    string limit = keep == d ? $"there {(d == 1 ? "is" : "are")} only {d} feature{(d == 1 ? "" : "s")}" : $"the samples only vary in {keep} direction{(keep == 1 ? "" : "s")}";
+                    Engine.Base.Compute.RecordWarning($"{componentCount} components were asked for, but {limit}, so {keep} {(keep == 1 ? "is" : "are")} kept.");
+                }
                 keep = Math.Min(componentCount, keep);
             }
 
@@ -148,20 +172,24 @@ namespace BH.Engine.MachineLearning
         }
 
         /***************************************************/
+        /**** Private Fields                            ****/
+        /***************************************************/
+
+        // A feature whose standard deviation is at most this share of its mean's magnitude counts as constant, the same share FeatureScaling uses.
+        private const double ConstantFeatureTolerance = 1e-12;
+
+        /***************************************************/
         /**** Private Methods                           ****/
         /***************************************************/
 
         // The fewest leading components reaching the threshold. A direction carrying essentially no variance is never kept:
         // whitening it would divide by a number close to zero and turn rounding noise into a full axis.
+        // The caller has already refused samples that do not vary, so the total is positive and the largest eigenvalue,
+        // at least the total over the feature count, is always above the floor.
         private static int ComponentsToKeep(double[] eigenvalues, double total, double threshold)
         {
-            if (total <= 0.0)
-                return 1;
-
             double floor = total * 1e-10;
             int usable = eigenvalues.Count(v => v > floor);
-            if (usable == 0)
-                return 1;
 
             if (threshold >= 1.0)
                 return usable;

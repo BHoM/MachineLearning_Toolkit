@@ -184,7 +184,8 @@ namespace BH.Engine.MachineLearning
 
         /***************************************************/
 
-        [Description("Checks that a principal component analysis can be applied: a unique name and a finite mean for every fitted feature, at least one component with one finite loading per feature, and one finite, non-negative variance per component, positive when whitening.\n" +
+        [Description("Checks that a principal component analysis can be applied: a unique name and a finite mean for every fitted feature, at least one component with one finite loading per feature, one finite, non-negative variance per component, positive when whitening and strongest first, " +
+                     "and a finite, positive total variance at least the sum of the kept ones.\n" +
                      "Records an error saying what is wrong when it cannot be used.")]
         [Input("principalComponents", "The principal component analysis to check.")]
         [Output("isValid", "True if the analysis can be applied; false otherwise.")]
@@ -232,6 +233,21 @@ namespace BH.Engine.MachineLearning
                     Engine.Base.Compute.RecordError($"Component {c + 1} has an unusable variance ({variance[c]}). Variances must be finite and not negative, and above zero when whitening.");
                     return false;
                 }
+
+                if (c > 0 && variance[c] > variance[c - 1])
+                {
+                    Engine.Base.Compute.RecordError($"Component {c + 1} carries more variance than component {c}. Components must be ordered strongest first.");
+                    return false;
+                }
+            }
+
+            // The kept components can carry at most the total variance, allowing for rounding in the sum.
+            double total = principalComponents.TotalVariance;
+            double kept = variance.Sum();
+            if (double.IsNaN(total) || double.IsInfinity(total) || total <= 0 || kept > total * (1.0 + 1e-9))
+            {
+                Engine.Base.Compute.RecordError($"The total variance ({total}) must be finite, above zero and at least the {kept} the kept components carry.");
+                return false;
             }
 
             return true;
