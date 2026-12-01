@@ -41,10 +41,11 @@ namespace BH.oM.MachineLearning
         [Description("The features that remain after scaling, in column order. Features that did not vary, or were given a weight of zero, are left out.")]
         public virtual List<string> KeptFeatures { get; set; } = new List<string>();
 
-        [Description("The mean of each feature, one per feature in FeatureNames, measured after NormaliseRows and LogTransform. Subtracted when Standardise is on, and the value a dropped feature returns as when the transform is reversed.")]
+        [Description("The mean of each feature, one per feature in FeatureNames, measured after NormaliseRows and LogTransform, so with LogTransform on it is the mean of log(1 + x). Subtracted when Standardise is on, and the value a dropped feature returns as when the transform is reversed.")]
         public virtual List<double> Centre { get; set; } = new List<double>();
 
-        [Description("The standard deviation of each feature, one per feature in FeatureNames, measured after NormaliseRows and LogTransform. Divided by when Standardise is on.")]
+        [Description("The population standard deviation of each feature (dividing by the number of samples, n, not n - 1), one per feature in FeatureNames, measured after NormaliseRows and LogTransform. Divided by when Standardise is on. " +
+                     "A FeatureScaling built by hand or fitted elsewhere should use the same convention.")]
         public virtual List<double> Scale { get; set; } = new List<double>();
 
         [Description("The multiplier applied to each feature after standardising, one per feature in FeatureNames. A weight of one counts a feature the same as the others; a weight of zero drops it.")]

@@ -36,7 +36,8 @@ namespace BH.Engine.MachineLearning
         /***************************************************/
 
         [Description("Maps a scaled FeatureTable back to the units its features arrived in, so a result such as a cluster centre can be read in its original terms.\n" +
-                     "Every fitted feature comes back. A dropped feature returns as its mean, which for a feature that did not vary is its only value. " +
+                     "Every fitted feature comes back. A dropped feature returns as the centre of the scaled space: its mean, or with LogTransform on, exp(mean of log(1 + x)) - 1, which for long-tailed values sits below the ordinary mean. " +
+                     "For a feature that did not vary, either is its only value. " +
                      "Row normalisation cannot be undone, because the size it divided out is gone: with it on, samples return as proportions between features rather than amounts.")]
         [Input("scaled", "Samples on the common scale, with the scaling's kept features in the same order, such as the output of Modify.ApplyScaling.")]
         [Input("scaling", "The FeatureScaling the samples were scaled with.")]
@@ -90,9 +91,9 @@ namespace BH.Engine.MachineLearning
 
             for (int i = 0; i < n; i++)
             {
-                // A dropped feature returns as its mean: for a feature that did not vary, its only value.
+                // A dropped feature returns as the centre of the scaled space: for a feature that did not vary, its only value.
                 for (int j = 0; j < d; j++)
-                    x[i, j] = scaling.LogTransform ? Math.Exp(scaling.Centre[j]) - 1.0 : scaling.Centre[j];
+                    x[i, j] = scaling.LogTransform ? ExpMinusOne(scaling.Centre[j]) : scaling.Centre[j];
 
                 for (int c = 0; c < kept.Length; c++)
                 {
@@ -100,11 +101,29 @@ namespace BH.Engine.MachineLearning
                     double value = z[i, c] / scaling.Weights[j];
                     if (scaling.Standardise)
                         value = value * scaling.Scale[j] + scaling.Centre[j];
-                    x[i, j] = scaling.LogTransform ? Math.Exp(value) - 1.0 : value;
+                    x[i, j] = scaling.LogTransform ? ExpMinusOne(value) : value;
                 }
             }
 
             return x;
+        }
+
+        /***************************************************/
+        /**** Private Methods                           ****/
+        /***************************************************/
+
+        // exp(x) - 1 without losing the digits of a small x when exp(x) rounds near one (Kahan's correction); netstandard2.0 has no expm1.
+        private static double ExpMinusOne(double x)
+        {
+            double u = Math.Exp(x);
+            if (u == 1.0)
+                return x;
+
+            double uMinusOne = u - 1.0;
+            if (uMinusOne == -1.0 || double.IsInfinity(u))
+                return uMinusOne;
+
+            return uMinusOne * (x / Math.Log(u));
         }
 
         /***************************************************/

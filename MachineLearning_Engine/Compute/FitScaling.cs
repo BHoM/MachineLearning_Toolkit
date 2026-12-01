@@ -38,7 +38,9 @@ namespace BH.Engine.MachineLearning
         [Description("Fits a FeatureScaling to a FeatureTable: measures the mean and spread of every feature so they can all be brought onto one scale.\n" +
                      "Most machine learning methods compare samples by distance, so without this a length in millimetres beside an angle in radians would only ever look at the length. " +
                      "Which other steps suit the data is a question about what the features mean, so every other switch is off unless asked for. " +
-                     "Features with no variation carry no information and are dropped, with a note naming them.")]
+                     "Features with no variation carry no information and are dropped, with a note naming them. " +
+                     "A feature counts as not varying when its standard deviation is at most 1e-12 times the larger of one and the size of its mean, so for features far smaller than one the test is absolute: " +
+                     "one dropped this way although its values differ is named in a warning with its spread, and should be rescaled into larger units if that variation is real. Needs at least two samples.")]
         [Input("featureTable", "The samples to fit the scaling to.")]
         [Input("standardise", "Subtract each feature's mean and divide by its standard deviation, so all features share one scale. On by default; turn it off only when the features already share a scale that means something.")]
         [Input("logTransform", "Take log(1 + x) of every value first. Suits non-negative magnitudes with a few very large values and a long tail of small ones. Every value must be zero or more.")]
@@ -59,6 +61,13 @@ namespace BH.Engine.MachineLearning
             List<string> names = featureTable.FeatureNames;
             int n = featureTable.Samples.Count;
             int d = names.Count;
+
+            // Checked first: with one sample every feature looks constant, which would hide the real cause.
+            if (n < 2)
+            {
+                Engine.Base.Compute.RecordError("Fitting a scaling needs at least two samples to measure how each feature varies, but the FeatureTable has only one.");
+                return null;
+            }
 
             if (weights != null && weights.Count != 0)
             {
@@ -81,11 +90,15 @@ namespace BH.Engine.MachineLearning
 
             List<double> centre = new List<double>(d);
             List<double> scale = new List<double>(d);
+            bool[] varies = new bool[d];
             for (int j = 0; j < d; j++)
             {
                 double sum = 0.0;
                 for (int i = 0; i < n; i++)
+                {
                     sum += staged[i, j];
+                    varies[j] |= staged[i, j] != staged[0, j];
+                }
                 double mean = sum / n;
 
                 double squares = 0.0;
@@ -102,15 +115,21 @@ namespace BH.Engine.MachineLearning
 
             List<double> effectiveWeights = weights != null && weights.Count != 0 ? weights.ToList() : Enumerable.Repeat(1.0, d).ToList();
 
-            // A feature is constant when its spread is negligible next to its own size, so the test means the same in any units.
+            // The constant test is relative to the mean only for features of size one or more; see Query.IsConstantFeature for why.
+            // A feature caught by it whose values do differ is reported apart, since its variation may be real but in very small units.
             List<string> kept = new List<string>();
             List<string> constant = new List<string>();
+            List<string> nearlyConstant = new List<string>();
             List<string> excluded = new List<string>();
             for (int j = 0; j < d; j++)
             {
-                double reference = Math.Max(1.0, Math.Abs(centre[j]));
-                if (scale[j] <= 1e-12 * reference)
-                    constant.Add(names[j]);
+                if (Query.IsConstantFeature(centre[j], scale[j]))
+                {
+                    if (varies[j])
+                        nearlyConstant.Add($"{names[j]} (standard deviation {scale[j]:G3})");
+                    else
+                        constant.Add(names[j]);
+                }
                 else if (effectiveWeights[j] == 0.0)
                     excluded.Add(names[j]);
                 else
@@ -125,6 +144,9 @@ namespace BH.Engine.MachineLearning
 
             if (constant.Count > 0)
                 Engine.Base.Compute.RecordNote($"These features do not vary, carry no information and were dropped: {string.Join(", ", constant)}.");
+            if (nearlyConstant.Count > 0)
+                Engine.Base.Compute.RecordWarning($"These features vary by less than 1e-12 and were dropped as constant: {string.Join(", ", nearlyConstant)}. " +
+                                                  "If that is rounding, nothing is lost; if it is real variation in very small units, rescale them into larger units before fitting.");
             if (excluded.Count > 0)
                 Engine.Base.Compute.RecordNote($"These features have a weight of zero and were dropped: {string.Join(", ", excluded)}.");
 
@@ -183,13 +205,24 @@ namespace BH.Engine.MachineLearning
                             Engine.Base.Compute.RecordError($"The log transform needs values of zero or more, but sample {i} has {x[i, j]} in {feature}. Take magnitudes first, or turn the log transform off.");
                             return null;
                         }
-                        value = Math.Log(1.0 + value);
+                        value = LogOnePlus(value);
                     }
                     staged[i, j] = value;
                 }
             }
 
             return staged;
+        }
+
+        /***************************************************/
+        /**** Private Methods                           ****/
+        /***************************************************/
+
+        // log(1 + x) without losing the digits of a small x when 1 + x rounds (Goldberg's correction); netstandard2.0 has no log1p.
+        private static double LogOnePlus(double x)
+        {
+            double u = 1.0 + x;
+            return u == 1.0 ? x : Math.Log(u) * (x / (u - 1.0));
         }
 
         /***************************************************/
