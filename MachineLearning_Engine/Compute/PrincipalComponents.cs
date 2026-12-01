@@ -101,6 +101,20 @@ namespace BH.Engine.MachineLearning
                 }
             }
 
+            // Finite features can still be too large to square: around 1e154 the covariance overflows.
+            for (int j = 0; j < d; j++)
+            {
+                for (int k = j; k < d; k++)
+                {
+                    if (double.IsNaN(covariance[j, k]) || double.IsInfinity(covariance[j, k]))
+                    {
+                        string pair = j == k ? $"'{featureTable.FeatureNames[j]}'" : $"'{featureTable.FeatureNames[j]}' and '{featureTable.FeatureNames[k]}'";
+                        Engine.Base.Compute.RecordError($"The values of {pair} are too large to measure how they vary. Scale the features first with a FeatureScaling.");
+                        return null;
+                    }
+                }
+            }
+
             (double[] eigenvalues, double[,] eigenvectors) = SymmetricEigen(covariance);
 
             // Rounding can push a genuinely zero eigenvalue slightly negative.
