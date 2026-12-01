@@ -23,9 +23,11 @@
 using BH.oM.Base.Attributes;
 using BH.oM.Data.Collections;
 using BH.oM.MachineLearning;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
+using System.Linq;
 
 namespace BH.Engine.MachineLearning
 {
@@ -69,14 +71,14 @@ namespace BH.Engine.MachineLearning
                     return null;
                 }
 
-                if (featureTable.FeatureNames.Contains(column))
+                if (featureTable.FeatureNames.Any(name => string.Equals(name, column, StringComparison.OrdinalIgnoreCase)))
                 {
                     Engine.Base.Compute.RecordError($"'{column}' is already the name of a feature. Give the id or group column another name.");
                     return null;
                 }
             }
 
-            if (hasIds && hasGroups && idColumn == groupColumn)
+            if (hasIds && hasGroups && string.Equals(idColumn, groupColumn, StringComparison.OrdinalIgnoreCase))
             {
                 Engine.Base.Compute.RecordError("The id and group columns need different names.");
                 return null;
