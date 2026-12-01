@@ -35,7 +35,7 @@ namespace BH.Engine.MachineLearning
         [Description("Finds the given number of nearest other rows to every row of a matrix, nearest first, with ties going to the lower row index.\n" +
                      "Exact, by comparing every pair: time grows with the square of the number of rows, but memory only with rows times neighbours, so no full distance matrix is built. " +
                      "A row is never its own neighbour.")]
-        [Input("x", "The samples, one row each.")]
+        [Input("x", "The samples, one row each, all finite numbers.")]
         [Input("count", "Neighbours to find for each row, between 1 and the number of rows minus one.")]
         [Output("neighbours", "Index[i, c] is the c-th nearest row to row i, and Distance[i, c] is its distance.")]
         internal static (int[,] Index, double[,] Distance) NearestNeighbours(double[,] x, int count)
@@ -47,6 +47,12 @@ namespace BH.Engine.MachineLearning
             if (count < 1 || count > n - 1)
                 throw new ArgumentOutOfRangeException(nameof(count), count, $"Need between 1 and {n - 1} neighbours for {n} samples.");
 
+            // Finite coordinates can still give an infinite distance if they are huge, but never NaN, which would break every comparison below.
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < x.GetLength(1); j++)
+                    if (double.IsNaN(x[i, j]) || double.IsInfinity(x[i, j]))
+                        throw new ArgumentException($"The samples must be finite numbers, but row {i}, column {j} is {x[i, j]}.", nameof(x));
+
             int k = count;
             int[,] index = new int[n, k];
             double[,] distance = new double[n, k];
@@ -55,11 +61,9 @@ namespace BH.Engine.MachineLearning
 
             for (int i = 0; i < n; i++)
             {
-                for (int c = 0; c < k; c++)
-                {
-                    windowDistance[c] = double.MaxValue;
-                    windowIndex[c] = -1;
-                }
+                // Each row keeps a short sorted window rather than sorting every row, because k is small and n is not.
+                // Filling the window first, rather than seeding it with a sentinel distance, means even an infinite distance gets a real index.
+                int filled = 0;
 
                 for (int j = 0; j < n; j++)
                 {
@@ -69,11 +73,10 @@ namespace BH.Engine.MachineLearning
                     double squared = Query.SquaredDistance(x, i, x, j);
 
                     // Strictly less, so an equal distance never displaces the lower index already held: j arrives in ascending order.
-                    if (squared >= windowDistance[k - 1])
+                    if (filled == k && squared >= windowDistance[k - 1])
                         continue;
 
-                    // Each row keeps a short sorted window rather than sorting every row, because k is small and n is not.
-                    int position = k - 1;
+                    int position = filled < k ? filled++ : k - 1;
                     while (position > 0 && windowDistance[position - 1] > squared)
                     {
                         windowDistance[position] = windowDistance[position - 1];

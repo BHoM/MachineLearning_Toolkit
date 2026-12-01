@@ -35,8 +35,8 @@ namespace BH.Engine.MachineLearning
 
         [Description("Eigenvalues and eigenvectors of a real symmetric matrix by cyclic Jacobi rotation, sorted by descending eigenvalue.\n" +
                      "Exact and fully deterministic, which matters in a UI that re-solves constantly, and accurate for the small eigenvalues a variance threshold has to judge. " +
-                     "Each eigenvector's sign is fixed so its largest entry is positive, so a component never flips between two nearly identical inputs.")]
-        [Input("matrix", "A square symmetric matrix. It is not modified.")]
+                     "Each eigenvector's sign is fixed so its first largest entry is positive, entries within a hair of the largest counting as equal, so a component does not flip between two nearly identical inputs.")]
+        [Input("matrix", "A square symmetric matrix of finite numbers, at any scale. It is not modified.")]
         [Output("eigen", "Values holds the eigenvalues, largest first. Vectors holds the eigenvectors as its columns: Vectors[row, i] is entry row of the eigenvector for Values[i].")]
         internal static (double[] Values, double[,] Vectors) SymmetricEigen(double[,] matrix)
         {
@@ -47,14 +47,55 @@ namespace BH.Engine.MachineLearning
             if (matrix.GetLength(1) != d)
                 throw new ArgumentException("The matrix must be square.", nameof(matrix));
 
-            // Work on a copy: a is driven towards diagonal while v accumulates the rotations.
-            double[,] a = (double[,])matrix.Clone();
+            double largestEntry = 0.0;
+            for (int i = 0; i < d; i++)
+            {
+                for (int j = 0; j < d; j++)
+                {
+                    double value = matrix[i, j];
+                    if (double.IsNaN(value) || double.IsInfinity(value))
+                        throw new ArgumentException($"The matrix must hold finite numbers, but entry [{i}, {j}] is {value}.", nameof(matrix));
+
+                    largestEntry = Math.Max(largestEntry, Math.Abs(value));
+                }
+            }
+
+            for (int i = 0; i < d; i++)
+                for (int j = i + 1; j < d; j++)
+                    if (Math.Abs(matrix[i, j] - matrix[j, i]) > SymmetryTolerance * largestEntry)
+                        throw new ArgumentException($"The matrix must be symmetric, but entries [{i}, {j}] and [{j}, {i}] differ.", nameof(matrix));
+
+            // Work on a copy scaled so its largest entry is about one: a is driven towards diagonal while v accumulates the rotations.
+            // The scale is a power of two, so dividing by it is exact and the rotations are the same as on the matrix itself,
+            // but the sums of squares below can no longer overflow or underflow, and the tolerances hold at any scale.
+            double scale = PowerOfTwoAtLeast(largestEntry);
+            double[,] a = new double[d, d];
+            for (int i = 0; i < d; i++)
+            {
+                for (int j = i; j < d; j++)
+                {
+                    // The upper triangle is used and mirrored, so the copy is exactly symmetric.
+                    a[i, j] = matrix[i, j] / scale;
+                    a[j, i] = a[i, j];
+                }
+            }
+
             double[,] v = new double[d, d];
             for (int i = 0; i < d; i++)
                 v[i, i] = 1.0;
 
-            // Jacobi converges quadratically and a small matrix settles in a few sweeps.
-            // The cap only guards against a non-symmetric matrix arriving by mistake.
+            // Rotations leave the sum of squares of every entry unchanged, so both tolerances are set once.
+            // Converged once the off-diagonal entries carry a rounding error's share of the matrix. An entry smaller than
+            // the skip level is left alone; the skip level sits a factor d below, so skipped entries alone can never block convergence.
+            double frobeniusSquared = 0.0;
+            for (int i = 0; i < d; i++)
+                for (int j = 0; j < d; j++)
+                    frobeniusSquared += a[i, j] * a[i, j];
+
+            double converged = MachineEpsilon * MachineEpsilon * frobeniusSquared;
+            double negligible = d == 0 ? 0.0 : MachineEpsilon * Math.Sqrt(frobeniusSquared) / d;
+
+            // Jacobi converges quadratically on a symmetric matrix and a small one settles in a few sweeps; the cap is only a safeguard.
             for (int sweep = 0; sweep < 50; sweep++)
             {
                 double off = 0.0;
@@ -62,14 +103,14 @@ namespace BH.Engine.MachineLearning
                     for (int q = p + 1; q < d; q++)
                         off += a[p, q] * a[p, q];
 
-                if (off <= 1e-30)
+                if (off <= converged)
                     break;
 
                 for (int p = 0; p < d - 1; p++)
                 {
                     for (int q = p + 1; q < d; q++)
                     {
-                        if (Math.Abs(a[p, q]) < 1e-300)
+                        if (Math.Abs(a[p, q]) <= negligible)
                             continue;
 
                         // The rotation that zeroes a[p, q]. Taking the smaller root keeps the angle
@@ -86,13 +127,43 @@ namespace BH.Engine.MachineLearning
 
             double[] values = new double[d];
             for (int i = 0; i < d; i++)
-                values[i] = a[i, i];
+                values[i] = a[i, i] * scale;
 
             return SortEigenDescending(values, v, d);
         }
 
         /***************************************************/
+        /**** Private Fields                            ****/
+        /***************************************************/
+
+        // The gap between 1 and the next double. Not double.Epsilon, which is the smallest positive double.
+        private const double MachineEpsilon = 2.220446049250313e-16;
+
+        // Mirrored entries may differ by this share of the largest entry, enough for both triangles computed with different rounding.
+        private const double SymmetryTolerance = 1e-10;
+
+        // Eigenvector entries within this share of the largest magnitude count as equally large when fixing the sign.
+        private const double SignTieTolerance = 1e-9;
+
+        /***************************************************/
         /**** Private Methods                           ****/
+        /***************************************************/
+
+        // The smallest power of two at least the given magnitude, kept within the range of a double; one for a zero matrix.
+        private static double PowerOfTwoAtLeast(double magnitude)
+        {
+            if (magnitude == 0.0)
+                return 1.0;
+
+            double scale = 1.0;
+            while (scale < magnitude && scale <= double.MaxValue / 2.0)
+                scale *= 2.0;
+            while (scale / 2.0 >= magnitude && scale / 2.0 > 0.0)
+                scale /= 2.0;
+
+            return scale;
+        }
+
         /***************************************************/
 
         private static void JacobiRotate(double[,] a, double[,] v, int d, int p, int q, double c, double s)
@@ -127,8 +198,10 @@ namespace BH.Engine.MachineLearning
 
         /***************************************************/
 
-        // Sorts by descending eigenvalue and makes each eigenvector's largest-magnitude entry positive.
+        // Sorts by descending eigenvalue and makes each eigenvector's first largest-magnitude entry positive.
         // An eigenvector and its negation are equally valid, so without this rule the sign is whatever the arithmetic produced.
+        // Entries that tie in magnitude are common, as in the (1, -1) direction of two standardised features, and rounding
+        // decides which of them is larger by a hair; treating near-equal entries as tied and taking the first stops that flipping the sign.
         private static (double[] Values, double[,] Vectors) SortEigenDescending(double[] values, double[,] vectors, int d)
         {
             int[] order = Enumerable.Range(0, d).OrderByDescending(i => values[i]).ToArray();
@@ -141,10 +214,13 @@ namespace BH.Engine.MachineLearning
                 int from = order[i];
                 sortedValues[i] = values[from];
 
+                double maximum = 0.0;
+                for (int r = 0; r < d; r++)
+                    maximum = Math.Max(maximum, Math.Abs(vectors[r, from]));
+
                 int largest = 0;
-                for (int r = 1; r < d; r++)
-                    if (Math.Abs(vectors[r, from]) > Math.Abs(vectors[largest, from]))
-                        largest = r;
+                while (Math.Abs(vectors[largest, from]) < maximum * (1.0 - SignTieTolerance))
+                    largest++;
 
                 double sign = vectors[largest, from] < 0.0 ? -1.0 : 1.0;
 
