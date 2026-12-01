@@ -144,7 +144,7 @@ namespace BH.Engine.MachineLearning
 
             if (problemCount > 0)
             {
-                Engine.Base.Compute.RecordError($"Every named property must hold a number on every object, but {problemCount} do not: {string.Join("; ", problems)}{(problemCount > problems.Count ? $"; and {problemCount - problems.Count} more" : "")}.");
+                Engine.Base.Compute.RecordError($"Every named property must hold a finite number on every object, but {problemCount} do not: {string.Join("; ", problems)}{(problemCount > problems.Count ? $"; and {problemCount - problems.Count} more" : "")}.");
                 return null;
             }
 
@@ -183,11 +183,18 @@ namespace BH.Engine.MachineLearning
                 }
             }
 
+            // DataTable finds columns regardless of case, so names are compared the same way here.
+            if (!string.IsNullOrWhiteSpace(idColumn) && SameName(idColumn, groupColumn))
+            {
+                Engine.Base.Compute.RecordError("The id and group columns need different names.");
+                return null;
+            }
+
             List<string> columns;
             if (featureColumns == null || featureColumns.Count == 0)
             {
                 List<string> candidates = data.Columns.Cast<DataColumn>().Select(c => c.ColumnName)
-                    .Where(c => c != idColumn && c != groupColumn).ToList();
+                    .Where(c => !SameName(c, idColumn) && !SameName(c, groupColumn)).ToList();
                 columns = candidates.Where(c => data.Rows.Cast<DataRow>().All(r => TryToNumber(r[c], out double _))).ToList();
 
                 List<string> skipped = candidates.Except(columns).ToList();
@@ -197,7 +204,7 @@ namespace BH.Engine.MachineLearning
                     return null;
                 }
                 if (skipped.Count > 0)
-                    Engine.Base.Compute.RecordNote($"These columns hold cells that are not numbers and were left out: {string.Join(", ", skipped)}.");
+                    Engine.Base.Compute.RecordNote($"These columns hold cells that are not finite numbers and were left out: {string.Join(", ", skipped)}.");
             }
             else
             {
@@ -223,7 +230,7 @@ namespace BH.Engine.MachineLearning
                     double number;
                     if (!TryToNumber(row[column], out number))
                     {
-                        Engine.Base.Compute.RecordError($"Row {i} of column '{column}' is {Describe(row[column])}. Every feature cell must be a number.");
+                        Engine.Base.Compute.RecordError($"Row {i} of column '{column}' is {Describe(row[column])}. Every feature cell must be a finite number.");
                         return null;
                     }
                     sample.Add(number);
@@ -247,7 +254,8 @@ namespace BH.Engine.MachineLearning
         /**** Private Methods                           ****/
         /***************************************************/
 
-        // Numbers of any numeric type, and text that reads as a number regardless of the machine's culture.
+        // Finite numbers of any numeric type, and text that reads as one regardless of the machine's culture.
+        // NaN and infinity are not numbers here: a feature has to be a finite value.
         private static bool TryToNumber(object value, out double number)
         {
             number = double.NaN;
@@ -255,16 +263,21 @@ namespace BH.Engine.MachineLearning
                 return false;
 
             if (value is string)
-                return double.TryParse((string)value, NumberStyles.Float, CultureInfo.InvariantCulture, out number);
-
-            if (value is double || value is float || value is decimal || value is int || value is long || value is short
+            {
+                if (!double.TryParse((string)value, NumberStyles.Float, CultureInfo.InvariantCulture, out number))
+                    return false;
+            }
+            else if (value is double || value is float || value is decimal || value is int || value is long || value is short
                 || value is byte || value is sbyte || value is uint || value is ulong || value is ushort)
             {
                 number = System.Convert.ToDouble(value, CultureInfo.InvariantCulture);
-                return true;
+            }
+            else
+            {
+                return false;
             }
 
-            return false;
+            return !double.IsNaN(number) && !double.IsInfinity(number);
         }
 
         /***************************************************/
@@ -275,6 +288,13 @@ namespace BH.Engine.MachineLearning
                 return "empty";
 
             return $"'{System.Convert.ToString(value, CultureInfo.InvariantCulture)}' ({value.GetType().Name})";
+        }
+
+        /***************************************************/
+
+        private static bool SameName(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
         /***************************************************/
