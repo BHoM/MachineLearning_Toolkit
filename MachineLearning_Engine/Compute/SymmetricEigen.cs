@@ -35,7 +35,9 @@ namespace BH.Engine.MachineLearning
 
         [Description("Eigenvalues and eigenvectors of a real symmetric matrix by cyclic Jacobi rotation, sorted by descending eigenvalue.\n" +
                      "Exact and fully deterministic, which matters in a UI that re-solves constantly, and accurate for the small eigenvalues a variance threshold has to judge. " +
-                     "Each eigenvector's sign is fixed so its first largest entry is positive, entries within a hair of the largest counting as equal, so a component does not flip between two nearly identical inputs.")]
+                     "Each eigenvector's sign is fixed so its first largest entry is positive, entries within a hair of the largest counting as equal. " +
+                     "This keeps the sign steady when entries are equal in size, as in the (1, -1) direction of two standardised features; " +
+                     "two entries that differ by about that hair can still swap which one sets the sign.")]
         [Input("matrix", "A square symmetric matrix of finite numbers, at any scale. It is not modified.")]
         [Output("eigen", "Values holds the eigenvalues, largest first. Vectors holds the eigenvectors as its columns: Vectors[row, i] is entry row of the eigenvector for Values[i].")]
         internal static (double[] Values, double[,] Vectors) SymmetricEigen(double[,] matrix)
@@ -96,7 +98,8 @@ namespace BH.Engine.MachineLearning
             double negligible = d == 0 ? 0.0 : MachineEpsilon * Math.Sqrt(frobeniusSquared) / d;
 
             // Jacobi converges quadratically on a symmetric matrix and a small one settles in a few sweeps; the cap is only a safeguard.
-            for (int sweep = 0; sweep < 50; sweep++)
+            bool isConverged = false;
+            for (int sweep = 0; sweep <= MaximumSweeps; sweep++)
             {
                 double off = 0.0;
                 for (int p = 0; p < d - 1; p++)
@@ -104,6 +107,13 @@ namespace BH.Engine.MachineLearning
                         off += a[p, q] * a[p, q];
 
                 if (off <= converged)
+                {
+                    isConverged = true;
+                    break;
+                }
+
+                // The last pass only measures what the final sweep left.
+                if (sweep == MaximumSweeps)
                     break;
 
                 for (int p = 0; p < d - 1; p++)
@@ -125,6 +135,9 @@ namespace BH.Engine.MachineLearning
                 }
             }
 
+            if (!isConverged)
+                Engine.Base.Compute.RecordWarning($"The eigenvalues did not fully settle within {MaximumSweeps} sweeps, so they may be slightly inaccurate.");
+
             double[] values = new double[d];
             for (int i = 0; i < d; i++)
                 values[i] = a[i, i] * scale;
@@ -144,6 +157,9 @@ namespace BH.Engine.MachineLearning
 
         // Eigenvector entries within this share of the largest magnitude count as equally large when fixing the sign.
         private const double SignTieTolerance = 1e-9;
+
+        // The most Jacobi sweeps before giving up; a converging matrix needs far fewer.
+        private const int MaximumSweeps = 50;
 
         /***************************************************/
         /**** Private Methods                           ****/
@@ -202,6 +218,8 @@ namespace BH.Engine.MachineLearning
         // An eigenvector and its negation are equally valid, so without this rule the sign is whatever the arithmetic produced.
         // Entries that tie in magnitude are common, as in the (1, -1) direction of two standardised features, and rounding
         // decides which of them is larger by a hair; treating near-equal entries as tied and taking the first stops that flipping the sign.
+        // Any rule that picks a sign must switch somewhere: this one moves the switch from exact ties, which are common, to entries
+        // that differ by about the tolerance, which are not.
         private static (double[] Values, double[,] Vectors) SortEigenDescending(double[] values, double[,] vectors, int d)
         {
             int[] order = Enumerable.Range(0, d).OrderByDescending(i => values[i]).ToArray();
